@@ -1,16 +1,15 @@
-"""projects.py —— 多项目管理：项目清单、collection 映射、文件引用与入库。
+"""projects.py —— 多项目管理：项目清单、collection 映射、文件级引用与入库。
 
 设计要点：
-- 项目元数据存 data/projects.json（显示名、collection ID、文件/目录引用列表）；
-- 中文项目名映射为安全 collection ID（如 proj_001），界面仍显示中文名；
-- 文件/目录只读引用外部原件，不复制归档；删除项目只清向量库与记录，不动外部文件；
-- 首次运行把旧单库 rag_corpus 迁移为默认项目"需求工程课程"。
+- 项目元数据存 data/projects.json（显示名、collection ID、文件引用列表）；
+- 中文项目名映射为安全 collection ID（如 proj_proj），界面仍显示中文名；
+- 资源文件一律按“单个文件的绝对路径”登记在 files 中，只读引用外部原件，不复制归档；
+- 删除项目只清向量库与记录，不动外部文件；删除文件只清该文件对应的向量片段。
 """
 from __future__ import annotations
 
 import json
 import re
-import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -20,9 +19,8 @@ import embed_store
 
 DATA_DIR = config.BASE_DIR / "data"
 REGISTRY = DATA_DIR / "projects.json"
-DEFAULT_PROJECT = "需求工程课程"
+DEFAULT_PROJECT = "默认项目"
 DEFAULT_COLLECTION = "proj_default"
-LEGACY_COLLECTION = "rag_corpus"
 
 
 # ---------------- 清单读写 ----------------
@@ -30,7 +28,11 @@ LEGACY_COLLECTION = "rag_corpus"
 def _load() -> Dict:
     if REGISTRY.exists():
         try:
-            return json.loads(REGISTRY.read_text(encoding="utf-8"))
+            data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+            for p in data.get("projects", {}).values():
+                p.pop("dirs", None)          # 清理旧版“目录引用”字段
+                p.setdefault("files", [])
+            return data
         except Exception:
             pass
     return {"projects": {}}
@@ -91,7 +93,6 @@ def create_project(name: str) -> tuple[bool, str]:
         "name": name,
         "collection": cid,
         "files": [],   # 引用的单个文件绝对路径
-        "dirs": [],    # 引用的目录绝对路径
     }
     _save(data)
     return True, f"已创建项目「{name}」"
@@ -111,65 +112,84 @@ def delete_project(name: str) -> tuple[bool, str]:
     return True, f"已删除项目「{name}」（外部文件未改动）"
 
 
-# ---------------- 文件引用与入库 ----------------
+# ---------------- 文件级引用与入库 ----------------
 
-def add_dir(name: str, dir_path: str) -> tuple[bool, str]:
-    """把一个本地目录登记到项目，并解析入库。"""
-    data = _load()
-    p = data["projects"].get(name)
-    if not p:
-        return False, "项目不存在"
-    d = Path(dir_path.strip().strip('"'))
-    # 拒绝空路径 / 相对路径 / 项目自身目录，防止误解析代码仓库污染知识库
-    if not dir_path.strip():
-        return False, "目录路径不能为空"
-    if not d.is_absolute():
-        return False, "请使用绝对路径（如 D:\\资料\\课件），不接受相对路径"
-    if d.resolve() == config.BASE_DIR.resolve():
-        return False, "不能导入项目自身目录，请指定外部资料目录"
-    if not d.exists() or not d.is_dir():
-        return False, f"目录不存在：{d}"
-    chunks = loader.parse_dir(d)
-    if not chunks:
-        return False, "该目录下没有可解析的文件（支持 pptx/txt/md/docx）"
-    n = embed_store.add_chunks(p["collection"], chunks)
-    if str(d) not in p["dirs"]:
-        p["dirs"].append(str(d))
-    _save(data)
-    return True, f"目录已导入：{n} 个片段"
+def _normalize_path(raw: str) -> Optional[Path]:
+    """把用户输入规范为绝对路径；空值或相对路径返回 None。"""
+    s = (raw or "").strip().strip('"').strip("'")
+    if not s:
+        return None
+    p = Path(s)
+    return p if p.is_absolute() else None
 
 
 def add_files(name: str, file_paths: List[str]) -> tuple[bool, str]:
-    """把若干文件登记到项目并解析入库。只读引用原件，不复制、不改动外部文件。"""
+    """把若干文件的绝对路径登记到项目并解析入库（只读引用原件，不复制）。"""
     data = _load()
     p = data["projects"].get(name)
     if not p:
         return False, "项目不存在"
-    total = 0
-    for fp in file_paths:
-        f = Path(fp)
-        if not f.exists():
+
+    total = 0        # 新增片段数
+    added = 0        # 新增文件数
+    dup = 0          # 已登记而跳过的文件数
+    bad: List[str] = []   # 无效 / 不支持 / 解析失败的文件
+
+    for raw in file_paths:
+        f = _normalize_path(raw)
+        if f is None or not f.exists() or not f.is_file():
+            bad.append(Path(str(raw)).name or str(raw))
             continue
-        # 只读引用原件路径，直接解析，不复制归档
-        chunks = loader.parse_file(f)
+        if f.suffix.lower() not in loader.SUPPORTED_EXTS:
+            bad.append(f.name)
+            continue
+        key = str(f)
+        if key in p["files"]:
+            dup += 1
+            continue
+        try:
+            chunks = loader.parse_file(f)
+        except Exception as e:  # noqa: BLE001
+            print(f"[跳过] {f.name}: {e}")
+            bad.append(f.name)
+            continue
+        if not chunks:
+            bad.append(f.name)
+            continue
         total += embed_store.add_chunks(p["collection"], chunks)
-        if str(f) not in p["files"]:
-            p["files"].append(str(f))
+        p["files"].append(key)
+        added += 1
+
     _save(data)
-    if total == 0:
-        return False, "没有可解析的内容"
-    return True, f"已导入 {total} 个片段"
+
+    parts = [f"新增 {added} 个文件 / {total} 个片段"]
+    if dup:
+        parts.append(f"跳过已登记 {dup} 个")
+    if bad:
+        shown = "、".join(bad[:5]) + ("…" if len(bad) > 5 else "")
+        parts.append(f"无效或未解析 {len(bad)} 个：{shown}")
+    if added == 0 and dup == 0:
+        return False, "未导入任何文件（" + "；".join(parts) + "）"
+    return True, "已导入：" + "；".join(parts)
+
+
+def add_paths(name: str, paths_text: str) -> tuple[bool, str]:
+    """解析一段“文件绝对路径”文本（分号或换行分隔）并逐个登记入库。"""
+    raw = (paths_text or "").replace("；", ";").replace("\r", ";").replace("\n", ";")
+    paths = [x.strip() for x in raw.split(";") if x.strip()]
+    if not paths:
+        return False, "请输入至少一个文件的绝对路径"
+    return add_files(name, paths)
 
 
 def project_info(name: str) -> Dict:
-    """项目详情：片段数、文件数、目录数。"""
+    """项目详情：片段数、引用文件数。"""
     p = get_project(name)
     if not p:
-        return {"count": 0, "files": 0, "dirs": 0}
+        return {"count": 0, "files": 0}
     return {
         "count": embed_store.corpus_size(p["collection"]),
         "files": len(p["files"]),
-        "dirs": len(p["dirs"]),
     }
 
 
@@ -195,28 +215,17 @@ def remove_file(name: str, file_path: str) -> tuple[bool, str]:
     return True, f"已移除「{fname}」（删除 {removed} 个片段，原件未改动）"
 
 
-# ---------------- 默认项目迁移 ----------------
+# ---------------- 默认项目 ----------------
 
 def ensure_default_project() -> None:
-    """首次运行：把旧单库或配置的语料目录迁移为默认项目。"""
+    """首次运行：没有任何项目时创建一个空的默认项目（不再自动导入语料）。"""
     data = _load()
     if data["projects"]:
         return
     create_project(DEFAULT_PROJECT)
     data = _load()
     p = data["projects"][DEFAULT_PROJECT]
-    # 旧库 rag_corpus 若有数据，直接沿用为默认项目集合，避免重复嵌入
-    try:
-        legacy_count = embed_store.corpus_size(LEGACY_COLLECTION)
-    except Exception:
-        legacy_count = 0
-    if legacy_count > 0:
-        p["collection"] = LEGACY_COLLECTION
-    else:
-        # 从配置目录解析入库
-        for d in config.DOC_DIRS:
-            if d.exists():
-                chunks = loader.parse_dir(d)
-                embed_store.add_chunks(p["collection"], chunks)
-                p["dirs"].append(str(d))
+    used = {x["collection"] for k, x in data["projects"].items() if k != DEFAULT_PROJECT}
+    if DEFAULT_COLLECTION not in used:
+        p["collection"] = DEFAULT_COLLECTION
     _save(data)

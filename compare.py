@@ -4,28 +4,52 @@
 - 控制台逐条打印对照结果；
 - 写入 report/compare_result.csv，便于整理实验报告。
 
-运行前需先执行 build_index.py 建立向量库。
+运行前需先在网页界面中向目标项目添加文件并完成入库。
+用法：python compare.py [项目名]（省略项目名时使用项目列表中的第一个项目）
 """
 from __future__ import annotations
 
 import csv
+import sys
 from pathlib import Path
 
 import config
 import embed_store
 import retriever
 import generator
+import projects
 from questions import QUESTIONS
 
 REPORT_DIR = config.BASE_DIR / "report"
 CSV_PATH = REPORT_DIR / "compare_result.csv"
 
 
+def _resolve_project() -> tuple[str | None, str | None]:
+    """解析要实验的项目名与 collection；省略参数时取第一个项目。"""
+    names = projects.project_names()
+    if not names:
+        print("[错误] 当前没有任何项目，请先启动 app.py 新建项目并导入文件。")
+        return None, None
+    if len(sys.argv) > 1:
+        name = sys.argv[1]
+        if name not in names:
+            print(f"[错误] 项目不存在：{name}；可选项目：{'、'.join(names)}")
+            return None, None
+    else:
+        name = names[0]
+        print(f"[提示] 未指定项目名，使用第一个项目「{name}」")
+    return name, projects.collection_of(name)
+
+
 def run_compare() -> None:
-    if embed_store.corpus_size() == 0:
-        print("[错误] 向量库为空，请先运行 python build_index.py")
+    project, collection = _resolve_project()
+    if not collection:
+        return
+    if embed_store.corpus_size(collection) == 0:
+        print(f"[错误] 项目「{project}」向量库为空，请先在网页界面中向该项目导入文件。")
         return
 
+    print(f"[项目] {project}（collection: {collection}）")
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     rows = []
 
@@ -36,7 +60,7 @@ def run_compare() -> None:
         direct_answer = generator.answer_direct(question)
 
         # RAG 链路
-        hits = retriever.retrieve(question)
+        hits = retriever.retrieve(question, collection_name=collection)
         contexts = retriever.format_contexts(hits)
         rag_answer = generator.answer_with_context(question, contexts)
         sources = "; ".join(

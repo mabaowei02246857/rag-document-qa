@@ -114,7 +114,7 @@ def delete_by_source(collection_name: str, source_name: str) -> int:
     return len(ids)
 
 
-def search(query: str, top_k: int | None = None, collection_name: str = "rag_corpus") -> List[Dict]:
+def search(query: str, collection_name: str, top_k: int | None = None) -> List[Dict]:
     """在指定项目集合内检索最相关的 Top-K 片段。"""
     collection = _get_collection(collection_name)
     if collection.count() == 0:
@@ -139,6 +139,6 @@ def search(query: str, top_k: int | None = None, collection_name: str = "rag_cor
     return hits
 
 
-def corpus_size(collection_name: str = "rag_corpus") -> int:
+def corpus_size(collection_name: str) -> int:
     """指定项目库内片段数量。"""
     return _get_collection(collection_name).count()

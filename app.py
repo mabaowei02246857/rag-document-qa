@@ -2,8 +2,9 @@
 
 布局：
 - 左侧栏：项目 Radio 列表（选中即切换）+ 删除选中项目 + 展开式新建项目；
-           资源文件 Radio 列表（选中查看地址）+ 删除选中文件；导入目录/上传；
+           资源文件 Radio 列表（选中查看地址）+ 删除选中文件；输入文件地址 / 拖入文件；
 - 中间主区：标题 + 对话滚动区 + 底部输入框与发送按钮；
+- 资源文件一律按单个文件的绝对路径登记（只读引用原件，不复制）；
 - 问答只在当前所选项目的 collection 内检索，项目间互不串库；
 - 每条 AI 回答下方可展开查看引用出处。
 
@@ -20,7 +21,7 @@ import retriever
 import generator
 import projects
 
-# 初始化默认项目（迁移旧库 / 配置语料）
+# 初始化默认项目（没有任何项目时创建一个空项目）
 projects.ensure_default_project()
 
 
@@ -34,7 +35,7 @@ def ask(question: str, messages: list, top_k: int, project: str):
 
     collection = projects.collection_of(project)
     if embed_store.corpus_size(collection) == 0:
-        answer = f"⚠️ 项目「{project}」库为空，请先导入目录或上传文件。"
+        answer = f"⚠️ 项目「{project}」库为空，请先拖入文件或输入文件地址导入资料。"
         messages = messages + [
             {"role": "user", "content": question},
             {"role": "assistant", "content": answer},
@@ -84,20 +85,20 @@ def refresh_all(project: str):
     """统一刷新：项目 Radio、文件 Radio、文档信息。"""
     names = projects.project_names()
     sel = project if project in names else (names[0] if names else None)
-    info = projects.project_info(sel) if sel else {"count": 0, "files": 0, "dirs": 0}
+    info = projects.project_info(sel) if sel else {"count": 0, "files": 0}
     return (
         gr.Radio(choices=names, value=sel),           # 项目列表
         gr.Radio(choices=file_choices(sel), value=None),  # 文件列表
-        info["count"], info["files"], info["dirs"],
+        info["count"], info["files"],
     )
 
 
 def switch_project(project: str):
     """切换项目：刷新文件列表/文档信息，清空对话。"""
-    info = projects.project_info(project) if project else {"count": 0, "files": 0, "dirs": 0}
+    info = projects.project_info(project) if project else {"count": 0, "files": 0}
     return (
         gr.Radio(choices=file_choices(project), value=None),
-        info["count"], info["files"], info["dirs"],
+        info["count"], info["files"],
         [], "",   # 清空对话与输入
         "",       # 清空文件地址显示
     )
@@ -111,45 +112,46 @@ def show_file_addr(project: str, selected: str):
 def do_create_project(name: str):
     """新建项目（展开式输入区确定）。"""
     ok, msg = projects.create_project(name)
-    radio, files, c, f, d = refresh_all(name if ok else None)
-    return msg, radio, files, c, f, d, "", gr.Column(visible=False)
+    radio, files, c, f = refresh_all(name if ok else None)
+    return msg, radio, files, c, f, "", gr.Column(visible=False)
 
 
 def do_delete_project(project: str):
     ok, msg = projects.delete_project(project)
     names = projects.project_names()
     sel = names[0] if names else None
-    radio, files, c, f, d = refresh_all(sel)
-    return msg, radio, files, c, f, d, [], ""
+    radio, files, c, f = refresh_all(sel)
+    return msg, radio, files, c, f, [], ""
 
 
-def do_import_dir(project: str, dir_path: str):
+def do_add_paths(project: str, paths_text: str):
+    """按“文件绝对路径”文本（分号/换行分隔）添加文件并入库。"""
     if not project:
-        return "请先选择项目", gr.Radio(), gr.Radio(), 0, 0, 0
-    ok, msg = projects.add_dir(project, dir_path)
-    radio, files, c, f, d = refresh_all(project)
-    return msg, radio, files, c, f, d
+        return "请先选择项目", gr.Radio(), gr.Radio(), 0, 0
+    ok, msg = projects.add_paths(project, paths_text)
+    radio, files, c, f = refresh_all(project)
+    return msg, radio, files, c, f
 
 
 def do_upload(project: str, files):
     if not project:
-        return "请先选择项目", gr.Radio(), gr.Radio(), 0, 0, 0, None
+        return "请先选择项目", gr.Radio(), gr.Radio(), 0, 0, None
     if not files:
         return "未选择文件", *refresh_all(project), None
     paths = [f.name for f in files] if isinstance(files, list) else [files.name]
     ok, msg = projects.add_files(project, paths)
-    radio, files, c, f, d = refresh_all(project)
+    radio, files, c, f = refresh_all(project)
     # 末尾 None 清空 upload 拖拽区，避免已添加文件信息残留
-    return msg, radio, files, c, f, d, None
+    return msg, radio, files, c, f, None
 
 
 def do_delete_file(project: str, selected: str):
     if not selected:
-        return "请先在列表中选中一个文件", gr.Radio(), 0, 0, 0, ""
+        return "请先在列表中选中一个文件", gr.Radio(), 0, 0, ""
     ok, msg = projects.remove_file(project, selected)
-    radio, files, c, f, d = refresh_all(project)
-    # 输出顺序：status, file_radio, doc_count, file_count, dir_count, file_addr
-    return msg, files, c, f, d, ""
+    radio, files, c, f = refresh_all(project)
+    # 输出顺序：status, file_radio, doc_count, file_count, file_addr
+    return msg, files, c, f, ""
 
 
 # ---------------- 自定义样式 ----------------
@@ -214,19 +216,19 @@ def build_ui() -> gr.Blocks:
                 del_file_btn = gr.Button("🗑️ 删除选中文件", size="sm", variant="stop")
 
                 # ---- 导入资料 ----
-                gr.Markdown("📂 **导入资料**（仅引用原件）", elem_classes="section-title")
-                dir_path = gr.Textbox(show_label=False, placeholder="本地文件夹绝对路径，如 D:\\资料\\课件", lines=1)
-                import_btn = gr.Button("导入目录", size="sm")
+                gr.Markdown("📂 **导入资料**（文件级只读引用）", elem_classes="section-title")
+                file_paths = gr.Textbox(show_label=False, lines=2,
+                                        placeholder="文件绝对路径，多个用英文分号分隔，如 D:\\资料\\课件.pptx; D:\\资料\\笔记.md")
+                add_paths_btn = gr.Button("添加文件地址", size="sm")
                 upload = gr.File(show_label=False, file_count="multiple",
                                  file_types=[".pptx", ".txt", ".md", ".docx", ".pdf"],
-                                 label="选择文件后自动上传")
+                                 label="或拖入文件上传（副本存于 Gradio 临时目录）")
 
                 # ---- 设置 ----
                 gr.Markdown("⚙️ **设置**", elem_classes="section-title")
                 top_k = gr.Slider(1, 10, value=config.TOP_K, step=1, label="检索片段数 Top-K")
                 doc_count = gr.Number(label="片段数", interactive=False)
                 file_count = gr.Number(label="引用文件数", interactive=False)
-                dir_count = gr.Number(label="引用目录数", interactive=False)
 
                 status = gr.Markdown("")
 
@@ -269,7 +271,7 @@ def build_ui() -> gr.Blocks:
         # 切换项目
         project_radio.change(
             switch_project, inputs=project_radio,
-            outputs=[file_radio, doc_count, file_count, dir_count, history_state, question, file_addr],
+            outputs=[file_radio, doc_count, file_count, history_state, question, file_addr],
         ).then(lambda h: h, inputs=history_state, outputs=chatbot)
 
         # 新建项目：展开/收起输入区
@@ -277,13 +279,13 @@ def build_ui() -> gr.Blocks:
         create_cancel.click(lambda: (gr.Column(visible=False), ""), outputs=[new_box, new_name])
         create_ok.click(
             do_create_project, inputs=new_name,
-            outputs=[status, project_radio, file_radio, doc_count, file_count, dir_count, new_name, new_box],
+            outputs=[status, project_radio, file_radio, doc_count, file_count, new_name, new_box],
         )
 
         # 删除项目
         del_btn.click(
             do_delete_project, inputs=project_radio,
-            outputs=[status, project_radio, file_radio, doc_count, file_count, dir_count, history_state, question],
+            outputs=[status, project_radio, file_radio, doc_count, file_count, history_state, question],
         ).then(lambda h: h, inputs=history_state, outputs=chatbot)
 
         # 选中文件 -> 显示地址
@@ -292,23 +294,23 @@ def build_ui() -> gr.Blocks:
         # 删除文件
         del_file_btn.click(
             do_delete_file, inputs=[project_radio, file_radio],
-            outputs=[status, file_radio, doc_count, file_count, dir_count, file_addr],
+            outputs=[status, file_radio, doc_count, file_count, file_addr],
         )
 
-        # 导入目录 / 上传文件
-        import_btn.click(
-            do_import_dir, inputs=[project_radio, dir_path],
-            outputs=[status, project_radio, file_radio, doc_count, file_count, dir_count],
+        # 添加文件地址 / 拖入上传
+        add_paths_btn.click(
+            do_add_paths, inputs=[project_radio, file_paths],
+            outputs=[status, project_radio, file_radio, doc_count, file_count],
         )
         # 选中文件后自动上传（关闭系统对话框即触发，无需再点按钮）
         upload.upload(
             do_upload, inputs=[project_radio, upload],
-            outputs=[status, project_radio, file_radio, doc_count, file_count, dir_count, upload],
+            outputs=[status, project_radio, file_radio, doc_count, file_count, upload],
         )
 
         # 初始化
         demo.load(refresh_all, inputs=project_radio,
-                  outputs=[project_radio, file_radio, doc_count, file_count, dir_count])
+                  outputs=[project_radio, file_radio, doc_count, file_count])
 
     return demo
 

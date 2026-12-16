@@ -1,10 +1,9 @@
-"""loader.py —— 解析课程 PPTX，按幻灯片抽取文本并组织成检索片段。
+"""loader.py —— 多格式文档解析（PPTX / PDF / DOCX / TXT / MD）与切块。
 
-设计要点（对应定稿方案）：
-- 只读引用外部语料目录，不修改原文件；
-- 以"整张幻灯片"为一个片段（chunk）；
-- 标题层级回填：片段前置章节名 + 页标题，弥补 PPT 要点式短句语义单薄的问题；
-- 每个片段记录出处（文件名、章节、页码），便于答案回引。
+设计要点：
+- 只读引用外部文件，不修改原文件；
+- 记录出处（文件名、章节、页码/段落号），便于答案回引；
+- 按段落优先切块，单段过长（>400 字）再按字数切分并保留 50 字重叠。
 """
 from __future__ import annotations
 
@@ -15,8 +14,6 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from docx import Document
 import pymupdf  # PyMuPDF，用于 PDF 文本提取
-
-import config
 
 # 支持的文件后缀
 SUPPORTED_EXTS = {".pptx", ".txt", ".md", ".docx", ".pdf"}
@@ -137,21 +134,6 @@ def parse_pptx(file_path: Path) -> List[Dict]:
     return chunks
 
 
-def load_all_chunks() -> List[Dict]:
-    """遍历配置的所有语料目录，加载全部片段（兼容旧流程，仅 PPTX）。"""
-    all_chunks: List[Dict] = []
-    for doc_dir in config.DOC_DIRS:
-        if not doc_dir.exists():
-            print(f"[警告] 语料目录不存在，已跳过: {doc_dir}")
-            continue
-        for pptx_file in sorted(doc_dir.glob("*.pptx")):
-            chunks = parse_pptx(pptx_file)
-            print(f"[解析] {pptx_file.name} -> {len(chunks)} 个片段")
-            all_chunks.extend(chunks)
-    print(f"[汇总] 共加载 {len(all_chunks)} 个片段")
-    return all_chunks
-
-
 # ---------------- 多格式解析（段落优先，过长再按字数切） ----------------
 
 def _split_long(text: str) -> List[str]:
@@ -257,25 +239,15 @@ def parse_file(file_path: Path) -> List[Dict]:
     raise ValueError(f"不支持的文件格式: {file_path.name}")
 
 
-def parse_dir(doc_dir: Path) -> List[Dict]:
-    """遍历目录，解析所有受支持格式的文件。"""
-    chunks: List[Dict] = []
-    if not doc_dir.exists():
-        return chunks
-    for f in sorted(doc_dir.iterdir()):
-        if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS:
-            try:
-                c = parse_file(f)
-                print(f"[解析] {f.name} -> {len(c)} 个片段")
-                chunks.extend(c)
-            except Exception as e:
-                print(f"[跳过] {f.name}: {e}")
-    return chunks
-
-
 if __name__ == "__main__":
-    # 单独运行：抽查解析出的片段文本
-    chunks = load_all_chunks()
+    # 单独运行：抽查单个文件解析出的片段文本（用法：python loader.py <文件路径>）
+    import sys
+
+    if len(sys.argv) < 2:
+        print("用法：python loader.py <文件路径>")
+        raise SystemExit(1)
+    chunks = parse_file(Path(sys.argv[1]))
+    print(f"共 {len(chunks)} 个片段，前 3 个：")
     for c in chunks[:3]:
         print("-" * 60)
         print(c["text"])

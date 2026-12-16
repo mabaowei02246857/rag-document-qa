@@ -30,9 +30,5 @@ CHROMA_DIR = (BASE_DIR / os.getenv("CHROMA_DIR", "./data/chroma")).resolve()
 # ===== 检索参数 =====
 TOP_K = int(os.getenv("TOP_K", "3"))
 
-# ===== 语料目录（只读引用）=====
-_raw_dirs = os.getenv("DOC_DIRS", "")
-DOC_DIRS = [Path(p.strip()) for p in _raw_dirs.split(";") if p.strip()]
-
 # 确保向量库目录存在
 CHROMA_DIR.mkdir(parents=True, exist_ok=True)

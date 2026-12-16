@@ -7,9 +7,9 @@ import config
 import embed_store
 
 
-def retrieve(question: str, top_k: int | None = None, collection_name: str = "rag_corpus") -> List[Dict]:
+def retrieve(question: str, collection_name: str, top_k: int | None = None) -> List[Dict]:
     """返回相关片段列表（含文本、出处、相似度得分），限定在指定项目集合内。"""
-    return embed_store.search(question, top_k=top_k or config.TOP_K, collection_name=collection_name)
+    return embed_store.search(question, collection_name=collection_name, top_k=top_k or config.TOP_K)
 
 
 def format_contexts(hits: List[Dict]) -> str:
